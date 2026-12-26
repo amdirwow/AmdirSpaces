@@ -691,6 +691,13 @@ end
 -- Native chat-link / dressing-room / split-stack, same order as
 -- ContainerFrameItemButton_OnModifiedClick.
 local function modifiedItemClick(b, it)
+    -- Bag items go through the global handler, so addons that replace or hook
+    -- it (Auctionator Alt+click to sell, etc.) work exactly as in Blizzard bags.
+    -- The cell's parent/button IDs already hold the real bag/slot.
+    if not it.equipped and it.bag and ContainerFrameItemButton_OnModifiedClick then
+        ContainerFrameItemButton_OnModifiedClick(b, "LeftButton")
+        return
+    end
     if HandleModifiedItemClick and HandleModifiedItemClick(it.link) then return end
     local split = IsModifiedClick and IsModifiedClick("SPLITSTACK")
     if split == nil then split = IsShiftKeyDown() end
