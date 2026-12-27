@@ -1,4 +1,4 @@
--- AmdirSpaces v1.7.1 — WoW WotLK 3.3.5a / Lua 5.1
+-- AmdirSpaces v1.8.0 — WoW WotLK 3.3.5a / Lua 5.1
 -- Only the visual arrangement is changed. Blizzard's real bag slots stay untouched.
 
 BINDING_HEADER_AMDIRSPACES_HEADER = "AmdirSpaces"
@@ -213,6 +213,15 @@ local PROFESSION_TYPES = {
     ["Gem"] = true, ["Gems"] = true, ["Самоцветы"] = true, ["Самоцвіти"] = true,
     ["Reagent"] = true, ["Реагент"] = true, ["Реагенты"] = true, ["Реагенти"] = true,
 }
+-- Arcane Powder and friends are class "Miscellaneous", subclass "Reagent": the
+-- class alone also covers quest reward bags, toys and tokens. Compare both.
+local REAGENT_NAMES = {["Reagent"] = true, ["Реагент"] = true, ["Реагенты"] = true, ["Реагенти"] = true}
+local function isReagent(it)
+    if not it.typeName then return false end
+    if REAGENT_NAMES[it.typeName] or REAGENT_NAMES[it.subType or ""] then return true end
+    local _, _, _, _, _, kind, sub = GetItemInfo(17020)
+    return kind ~= nil and it.typeName == kind and it.subType == sub
+end
 local function materials(it)
     local kind = it.typeName
     if not kind then return false end
@@ -222,8 +231,7 @@ local function materials(it)
         (kind == auctionClasses[6] or kind == auctionClasses[9] or kind == auctionClasses[10])) then
         return true
     end
-    local reagentType = GetItemInfo and select(6, GetItemInfo(17020))
-    return reagentType ~= nil and kind == reagentType
+    return isReagent(it)
 end
 
 local RULES = {
@@ -282,11 +290,7 @@ buildGameRules = function()
     -- These inventory classes have no separate tab in the WotLK auction API.
     RULES[#RULES + 1] = {
         id = "game:reagent", name = "Реагенти", game = true,
-        match = function(it)
-            local localized = GetItemInfo and select(6, GetItemInfo(17020))
-            return it.typeName and (it.typeName == localized or it.typeName == "Reagent" or
-                it.typeName == "Реагент" or it.typeName == "Реагенты" or it.typeName == "Реагенти")
-        end,
+        match = isReagent,
     }
     RULES[#RULES + 1] = {
         id = "game:key", name = "Ключі", game = true,
@@ -416,6 +420,33 @@ local function applyRules(state, accept)
         end
     end
     return moved
+end
+
+-- Up to 1.7.1 every "Miscellaneous" item counted as a reagent. A cell keeps its
+-- item after it is gone, so such a bag or toy would return to the profession
+-- space next time. Forget those cells once; items still in the bags stay put.
+local function forgetWrongReagents()
+    if (tonumber(db.ruleFiltersVersion) or 0) >= 2 then return end
+    db.ruleFiltersVersion = 2
+    local state = scan()
+    for _, sp in ipairs(db.spaces) do
+        if sp.rules.trade or sp.rules["game:reagent"] then
+            for i, entry in pairs(allSlots(sp)) do
+                if entry and not state.assignments[sp.id][i] then
+                    local _, _, quality, _, _, kind, sub, _, equipLoc = GetItemInfo(entry.id)
+                    local it = {id = entry.id, quality = quality, typeName = kind, subType = sub, equipLoc = equipLoc}
+                    local wrong = entry.id == 52006 or -- weekly raid quest bag
+                        (kind and auctionClasses and kind == auctionClasses[11])
+                    if wrong and kind then
+                        for _, rule in ipairs(RULES) do
+                            if sp.rules[rule.id] and rule.match(it) then wrong = false break end
+                        end
+                    end
+                    if wrong then sp.slots[i] = false end
+                end
+            end
+        end
+    end
 end
 
 -- Remember what is already in the bags without routing anything: rules only
@@ -1566,7 +1597,7 @@ local function setupUI()
     f.search:SetAutoFocus(false)
     f.search:SetMaxLetters(64)
     f.search:SetScript("OnTextChanged", function(self, userInput)
-        if userInput and f:IsShown() and not db.compactMode then f:Update() end
+        if userInput and f:IsShown() then f:Update() end
     end)
     f.search:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
     f.search:SetScript("OnEscapePressed", function(self) self:SetText(""); self:ClearFocus(); f:Update() end)
@@ -1575,7 +1606,7 @@ local function setupUI()
     f.searchHint:SetPoint("LEFT", f.search, "LEFT", 7, 0)
     f.search:SetScript("OnEditFocusGained", function() f.searchHint:Hide() end)
     f.search:SetScript("OnEditFocusLost", function()
-        if not db.compactMode and f.search:GetText() == "" then f.searchHint:Show()
+        if f.search:GetText() == "" then f.searchHint:Show()
         else f.searchHint:Hide() end
     end)
 
@@ -1838,6 +1869,12 @@ local function setupUI()
             f.miniMenu:Hide()
             f.miniSelect:Show()
             f.miniExpand:Show()
+            -- Search fits the free header strip between the title and the slots.
+            f.search:ClearAllPoints()
+            f.search:SetPoint("TOPLEFT", f, "TOPLEFT", 58, -25)
+            f.search:SetSize(118, 16)
+            f.searchHint:SetText("Пошук")
+            f.search:Show()
             f.bagIcon:Show()
             f.money:Show()
             f.resize:Show()
@@ -1908,6 +1945,8 @@ local function setupUI()
             f.shadeCheck:SetPoint("TOPLEFT", 208, -92)
             f.search:ClearAllPoints()
             f.search:SetPoint("TOPRIGHT", -28, -92)
+            f.search:SetSize(166, 23)
+            f.searchHint:SetText("Пошук за назвою")
             f.help:ClearAllPoints()
             f.help:SetPoint("BOTTOMLEFT", 211, 23)
             f.help:SetWidth(math.max(150, w - 365))
@@ -2031,9 +2070,8 @@ local function setupUI()
         UIDropDownMenu_SetText(self.miniMenu, sp and sp.name or "Загальні")
         self.miniSelect.label:SetText(sp and sp.name or "Загальні")
 
-        local searchQuery = ""
-        if not db.compactMode then searchQuery = foldName(trim(self.search:GetText())) end
-        if not db.compactMode and searchQuery == "" and not self.search:HasFocus() then self.searchHint:Show()
+        local searchQuery = foldName(trim(self.search:GetText()))
+        if searchQuery == "" and not self.search:HasFocus() then self.searchHint:Show()
         else self.searchHint:Hide() end
         -- Always create real cells for every visible slot so each one has the
         -- native hover and accepts drops, exactly like a Blizzard bag.
@@ -2042,6 +2080,7 @@ local function setupUI()
         if searchQuery ~= "" then
             local results = searchAll(state, searchQuery)
             self.spaceTitle:SetText("Знайдено: " .. #results)
+            self.miniSelect.label:SetText("Є: " .. #results)
             drawGrid(self.top, #results, function(i)
                 local r = results[i]
                 return {role = "search", it = r.it, entry = r.entry, target = r.targetID}
@@ -2131,6 +2170,8 @@ local function setupUI()
     f:SetScript("OnHide", function(self)
         finishResize()
         self.tempSwaps = {}
+        self.search:SetText("")
+        self.search:ClearFocus()
         -- Gear swaps made while closed are not "just unequipped" any more.
         self.previousEquipped = nil
         if ruleDialog then ruleDialog:Hide() end
@@ -2392,6 +2433,7 @@ dispatcher:SetScript("OnEvent", function(self, event, arg1)
     elseif ui and event == "PLAYER_ENTERING_WORLD" and not self.primed then
         self.primed = true
         pendingRuleRoute = false
+        forgetWrongReagents()
         primeRuleCounts()
         pendingRefresh = true
         nextRefresh = GetTime() + 0.12
